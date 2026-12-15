@@ -24,6 +24,7 @@ const NOTAS = [
   ['n100', 10000, 'Nota de 100', 'R$ 100'],
 ];
 const TURNOS = ['', 'Manhã', 'Tarde', 'Noite', 'Dia todo'];
+const TIPOS = { abertura: 'Abertura (entrada)', fechamento: 'Fechamento (saída)' };
 
 // ---------- utilidades ----------
 const brl = (centavos) => (centavos / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -96,7 +97,7 @@ const ehDona = () => S.eu?.papel === 'dona';
 const nomeDe = (id) => S.nomes[id] || 'Alguém';
 
 function formVazio() {
-  const f = { data_caixa: hojeLocal(), turno: '', tem_suprimento: false, valor_suprimento: '', foto: null, fotoUrl: null, foto_suprimento: null, observacao: '' };
+  const f = { data_caixa: hojeLocal(), turno: '', tipo: 'fechamento', tem_suprimento: false, valor_suprimento: '', foto: null, fotoUrl: null, foto_suprimento: null, observacao: '' };
   for (const [c] of [...MOEDAS, ...NOTAS]) f[c] = 0;
   return f;
 }
@@ -262,8 +263,14 @@ function telaForm(area) {
   const dataInp = h('input', { type: 'date', id: 'data', value: f.data_caixa, onchange: (e) => { f.data_caixa = e.target.value; } });
   const turnoSel = h('select', { id: 'turno', onchange: (e) => { f.turno = e.target.value; } },
     TURNOS.map(t => h('option', { value: t, selected: f.turno === t }, t || 'Escolha…')));
+  const botoesTipo = Object.entries(TIPOS).map(([v, txt]) => h('button', {
+    type: 'button', class: 'btn ' + (f.tipo === v ? 'pri' : 'sec'), style: 'flex:1;width:auto',
+    onclick: (e) => { f.tipo = v; botoesTipo.forEach(b => b.className = 'btn sec'); e.currentTarget.className = 'btn pri'; }
+  }, txt));
   area.append(h('section', { class: 'cartao' },
     h('h2', {}, 'Dados do caixa'),
+    h('label', { class: 'campo' }, 'Esta contagem é da'),
+    h('div', { style: 'display:flex;gap:8px;margin-bottom:12px' }, botoesTipo),
     h('div', { class: 'linha2' },
       h('div', {}, h('label', { class: 'campo', for: 'data' }, 'Data'), dataInp),
       h('div', {}, h('label', { class: 'campo', for: 'turno' }, 'Turno'), turnoSel))));
@@ -359,6 +366,7 @@ async function salvar(btn) {
   const resumo = h('div', {},
     h('table', { class: 'tabela' },
       h('tr', {}, h('td', {}, 'Data'), h('td', {}, dataBR(f.data_caixa) + (f.turno ? ' · ' + f.turno : '')), h('td')),
+      h('tr', {}, h('td', {}, 'Contagem'), h('td', {}, TIPOS[f.tipo] || ''), h('td')),
       h('tr', {}, h('td', {}, 'Moedas'), h('td'), h('td', {}, brl(cm))),
       h('tr', {}, h('td', {}, 'Notas'), h('td'), h('td', {}, brl(cn))),
       h('tr', { class: 'tot' }, h('td', {}, 'Total'), h('td'), h('td', {}, brl(cm + cn))),
@@ -379,7 +387,7 @@ async function salvar(btn) {
       if (eUp) throw eUp;
     }
     const dados = {
-      data_caixa: f.data_caixa, turno: f.turno || null,
+      data_caixa: f.data_caixa, turno: f.turno || null, tipo: f.tipo || 'fechamento',
       tem_suprimento: !!f.tem_suprimento,
       valor_suprimento: f.tem_suprimento ? vs / 100 : null,
       foto_suprimento: caminhoFoto,
@@ -427,7 +435,7 @@ async function telaLista(area) {
           h('span', { class: 'valor' }, brl(reaisParaCent(r.total_geral))),
           h('span', {}, r.tem_suprimento ? h('span', { class: 'selo sup' }, 'Suprimento') : null,
             r.alterado_em ? h('span', { class: 'selo alt' }, 'Alterado') : null)),
-        h('div', { class: 'meta' }, (r.turno ? r.turno + ' · ' : '') + `por ${nomeDe(r.criado_por)} às ${horaBR(r.criado_em)}`),
+        h('div', { class: 'meta' }, h('b', {}, r.tipo === 'abertura' ? 'Abertura' : 'Fechamento'), ' · ' + (r.turno ? r.turno + ' · ' : '') + `por ${nomeDe(r.criado_por)} às ${horaBR(r.criado_em)}`),
         h('div', { class: 'meta' }, `Moedas ${brl(reaisParaCent(r.total_moedas))} · Notas ${brl(reaisParaCent(r.total_notas))}`)));
     }
     lista.replaceChildren(...frag);
@@ -453,8 +461,9 @@ async function telaDetalhe(r) {
 
   area.append(
     h('button', { class: 'voltar', onclick: () => { S.aba = 'lista'; desenhar(); } }, '← Voltar'),
+    h('button', { class: 'btn pri', style: 'margin-bottom:12px', onclick: (e) => imprimirTurno(r, e.currentTarget) }, '🖨 Imprimir cupom do turno (entrada e saída)'),
     h('section', { class: 'cartao' },
-      h('h2', {}, `Caixa de ${dataBR(r.data_caixa)}${r.turno ? ' · ' + r.turno : ''}`),
+      h('h2', {}, `${r.tipo === 'abertura' ? 'Abertura' : 'Fechamento'} de ${dataBR(r.data_caixa)}${r.turno ? ' · ' + r.turno : ''}`),
       h('div', { class: 'meta', style: 'font-size:13px;color:var(--suave)' },
         `Feito por ${nomeDe(r.criado_por)} em ${dataHoraBR(r.criado_em)}`,
         r.alterado_em ? h('div', {}, `Alterado por ${nomeDe(r.alterado_por)} em ${dataHoraBR(r.alterado_em)}`) : null)),
@@ -517,6 +526,57 @@ async function telaDetalhe(r) {
           toast('Caixa apagado.'); S.aba = 'lista'; desenhar();
         } }, 'Apagar'))));
   }
+}
+
+// ---------- cupom para impressora térmica 80 mm (ex.: Bematech MP-4200) ----------
+async function imprimirTurno(r, btn) {
+  btn.disabled = true; const txtBtn = btn.textContent; btn.textContent = 'Preparando cupom…';
+  try {
+    let q = sb.from('fechamentos').select('*').eq('data_caixa', r.data_caixa).order('criado_em');
+    q = r.turno ? q.eq('turno', r.turno) : q.is('turno', null);
+    const { data, error } = await q;
+    if (error) throw error;
+    const ultimo = (tipo) => [...data].reverse().find(x => (x.tipo || 'fechamento') === tipo) || null;
+    const ab = ultimo('abertura'), fe = ultimo('fechamento');
+    const ids = [ab, fe].filter(Boolean).map(x => x.id);
+    const { data: ads } = ids.length ? await sb.from('adendos').select('*').in('fechamento_id', ids).order('criado_em') : { data: [] };
+
+    const v = (x, c) => x ? String(x[c] || 0) : '-';
+    const din = (x, campo) => x ? brl(reaisParaCent(x[campo])) : '-';
+    const linha = (a, b, c) => h('tr', {}, h('td', {}, a), h('td', { class: 'n' }, b), h('td', { class: 'n' }, c));
+    const tabela = (titulo, lista) => h('table', {},
+      h('tr', { class: 'cab' }, h('td', {}, titulo), h('td', { class: 'n' }, 'Entr.'), h('td', { class: 'n' }, 'Saída')),
+      lista.map(([c, , , curto]) => linha(curto, v(ab, c), v(fe, c))));
+    const dif = (ab && fe) ? reaisParaCent(fe.total_geral) - reaisParaCent(ab.total_geral) : null;
+    const quem = (x, rot) => x ? h('div', {}, `${rot}: ${nomeDe(x.criado_por)} ${dataHoraBR(x.criado_em)}`) : h('div', {}, `${rot}: não registrada`);
+
+    const cupom = h('div', { id: 'cupom' },
+      h('div', { class: 'c' }, h('b', {}, C.NOME_LOJA.toUpperCase())),
+      h('div', { class: 'c' }, 'CONFERÊNCIA DE CAIXA'),
+      h('div', { class: 'c' }, `${dataBR(r.data_caixa)}${r.turno ? ' - ' + r.turno : ''}`),
+      h('hr'), quem(ab, 'Entrada'), quem(fe, 'Saída'), h('hr'),
+      tabela('MOEDAS', MOEDAS), tabela('NOTAS', NOTAS), h('hr'),
+      h('table', {},
+        h('tr', { class: 'cab' }, h('td', {}, 'TOTAIS'), h('td', { class: 'n' }, 'Entrada'), h('td', { class: 'n' }, 'Saída')),
+        linha('Moedas', din(ab, 'total_moedas'), din(fe, 'total_moedas')),
+        linha('Notas', din(ab, 'total_notas'), din(fe, 'total_notas')),
+        h('tr', { class: 'tot' }, h('td', {}, 'TOTAL'), h('td', { class: 'n' }, din(ab, 'total_geral')), h('td', { class: 'n' }, din(fe, 'total_geral'))),
+        linha('Suprimento', ab?.tem_suprimento ? brl(reaisParaCent(ab.valor_suprimento)) : '-', fe?.tem_suprimento ? brl(reaisParaCent(fe.valor_suprimento)) : '-')),
+      dif != null ? h('div', { class: 'tot' }, 'Diferença (saída - entrada): ', brl(dif)) : null,
+      [ab, fe].filter(x => x?.observacao).map(x => h('div', {}, h('hr'), h('b', {}, (x === ab ? 'Obs. entrada: ' : 'Obs. saída: ')), x.observacao)),
+      (ads || []).length ? [h('hr'), h('b', {}, 'Observações acrescentadas:'),
+        ads.map(a => h('div', {}, `${nomeDe(a.criado_por)} ${dataHoraBR(a.criado_em)}: ${a.texto}`))] : null,
+      h('hr'),
+      h('div', { class: 'ass' }, '______________________________'), h('div', { class: 'c' }, 'Assinatura'),
+      h('div', { class: 'c', style: 'margin-top:6px;font-size:10px' }, `Impresso em ${dataHoraBR(new Date())} por ${S.eu.nome}`),
+      h('div', { style: 'height:12mm' }));
+
+    document.getElementById('cupom')?.remove();
+    document.body.append(cupom);
+    window.addEventListener('afterprint', () => cupom.remove(), { once: true });
+    setTimeout(() => window.print(), 50);
+  } catch (e) { toast(traduzErro(e)); }
+  finally { btn.disabled = false; btn.textContent = txtBtn; }
 }
 
 // ---------- histórico (dona) ----------
