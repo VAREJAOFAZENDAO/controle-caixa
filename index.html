@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Controle de Caixa - Varejão Fazendão</title>
+<meta name="theme-color" content="#1f6f43">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Caixa">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<style>
+:root{
+  --verde:#1f6f43; --verde-esc:#15502f; --verde-cl:#e7f3ec;
+  --amarelo:#f4b400; --amarelo-cl:#fff6d9;
+  --texto:#1d2420; --suave:#5d6a63; --linha:#dfe5e1;
+  --fundo:#f6f7f5; --branco:#fff; --erro:#b3261e; --erro-cl:#fdecea;
+  --raio:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--fundo);color:var(--texto);
+  font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+button,input,select,textarea{font:inherit;color:inherit}
+header{position:sticky;top:0;z-index:5;background:var(--verde);color:#fff;
+  padding:calc(env(safe-area-inset-top) + 10px) 16px 10px;display:flex;align-items:center;gap:10px}
+header h1{font-size:17px;margin:0;flex:1;line-height:1.2}
+header .quem{font-size:12px;opacity:.9;text-align:right}
+header button{background:rgba(255,255,255,.15);border:0;color:#fff;border-radius:10px;padding:6px 10px;font-size:13px}
+main{max-width:720px;margin:0 auto;padding:12px 12px 140px}
+.abas{display:flex;gap:6px;margin:4px 0 12px}
+.abas button{flex:1;border:1px solid var(--linha);background:var(--branco);border-radius:12px;padding:10px 6px;font-weight:600;color:var(--suave)}
+.abas button[aria-selected="true"]{background:var(--verde);color:#fff;border-color:var(--verde)}
+.cartao{background:var(--branco);border:1px solid var(--linha);border-radius:var(--raio);padding:14px;margin-bottom:12px}
+.cartao h2{font-size:15px;margin:0 0 10px;color:var(--verde-esc);text-transform:uppercase;letter-spacing:.04em}
+.linha2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label.campo{display:block;font-size:13px;color:var(--suave);margin-bottom:4px}
+input[type=date],input[type=text],input[type=email],input[type=password],input[type=number],select,textarea{
+  width:100%;border:1px solid var(--linha);border-radius:10px;padding:11px 12px;background:#fff;min-height:46px}
+textarea{min-height:70px;resize:vertical}
+.cont{display:grid;grid-template-columns:76px 1fr 104px;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--linha)}
+.cont:first-of-type{border-top:0}
+.cont .rot{font-weight:700}
+.cont .rot small{display:block;font-weight:400;color:var(--suave);font-size:11px}
+.passo{display:flex;align-items:center;border:1px solid var(--linha);border-radius:12px;overflow:hidden;background:#fff}
+.passo button{width:46px;height:46px;border:0;background:var(--verde-cl);color:var(--verde-esc);font-size:22px;font-weight:700}
+.passo input{border:0;border-radius:0;text-align:center;min-height:46px;padding:0;width:100%;font-weight:700;font-size:18px;-moz-appearance:textfield}
+.passo input::-webkit-inner-spin-button{-webkit-appearance:none}
+.cont .sub{text-align:right;font-variant-numeric:tabular-nums;color:var(--suave);font-size:14px}
+.subtotal{display:flex;justify-content:space-between;font-weight:700;margin-top:8px;padding-top:8px;border-top:2px solid var(--linha)}
+.totais{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--branco);border-top:1px solid var(--linha);
+  padding:10px 14px calc(env(safe-area-inset-bottom) + 10px);box-shadow:0 -4px 16px rgba(0,0,0,.06)}
+.totais .in{max-width:720px;margin:0 auto}
+.totais .grade{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:6px;font-size:12px;color:var(--suave)}
+.totais b{display:block;font-size:15px;color:var(--texto);font-variant-numeric:tabular-nums}
+.totais .geral b{font-size:20px;color:var(--verde-esc)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:12px;padding:12px 16px;font-weight:700;min-height:48px;cursor:pointer}
+.btn.pri{background:var(--verde);color:#fff;width:100%}
+.btn.sec{background:var(--verde-cl);color:var(--verde-esc)}
+.btn.perigo{background:var(--erro-cl);color:var(--erro)}
+.btn:disabled{opacity:.55}
+.totais .btn{margin-top:8px}
+.chave{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.chave input{width:52px;height:30px;accent-color:var(--verde)}
+.foto-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.foto-prev{margin-top:10px;max-width:100%;border-radius:10px;border:1px solid var(--linha);display:block}
+.aviso{background:var(--amarelo-cl);border:1px solid #f0dc9a;border-radius:10px;padding:10px 12px;font-size:14px;margin:8px 0}
+.erro{background:var(--erro-cl);color:var(--erro);border-radius:10px;padding:10px 12px;font-size:14px;margin:8px 0}
+.dia{font-size:13px;font-weight:700;color:var(--suave);margin:16px 4px 6px;text-transform:capitalize}
+.item{display:block;width:100%;text-align:left;background:var(--branco);border:1px solid var(--linha);border-radius:var(--raio);padding:12px 14px;margin-bottom:8px;cursor:pointer}
+.item .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.item .valor{font-size:19px;font-weight:800;color:var(--verde-esc);font-variant-numeric:tabular-nums}
+.item .meta{font-size:13px;color:var(--suave);margin-top:2px}
+.selo{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;margin-left:4px;vertical-align:middle}
+.selo.sup{background:var(--amarelo-cl);color:#7a5a00}
+.selo.alt{background:#eef0ff;color:#3446a8}
+.tabela{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+.tabela td{padding:6px 4px;border-bottom:1px solid var(--linha)}
+.tabela td:nth-child(2),.tabela td:nth-child(3){text-align:right}
+.tabela tr.tot td{font-weight:800;border-bottom:0}
+.adendo{border-left:3px solid var(--amarelo);padding:6px 10px;margin:8px 0;background:#fffdf5;border-radius:0 8px 8px 0;font-size:14px}
+.adendo small{display:block;color:var(--suave);font-size:12px}
+.filtro{display:flex;gap:8px;align-items:end;margin-bottom:6px}
+.filtro > div{flex:1;min-width:0}
+.filtro .btn{flex:none;padding:12px}
+.filtro input[type=date]{padding:11px 6px;font-size:15px}
+.resumo{display:flex;justify-content:space-between;font-size:14px;color:var(--suave);margin:4px 4px 0}
+.login{max-width:420px;margin:8vh auto;padding:0 16px}
+.login .logo{width:84px;height:84px;border-radius:20px;display:block;margin:0 auto 12px}
+.login h1{text-align:center;font-size:20px;color:var(--verde-esc);margin:0 0 18px}
+.login .campo-l{margin-bottom:12px}
+.voltar{background:none;border:0;color:var(--verde);font-weight:700;padding:8px 0;margin-bottom:6px}
+.modal-fundo{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20;display:flex;align-items:flex-end;justify-content:center}
+.modal{background:#fff;width:100%;max-width:520px;border-radius:18px 18px 0 0;padding:18px 16px calc(env(safe-area-inset-bottom) + 16px);max-height:90vh;overflow:auto}
+.modal h3{margin:0 0 8px}
+.modal .acoes{display:flex;gap:8px;margin-top:14px}
+.modal .acoes .btn{flex:1}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:150px;background:#1d2420;color:#fff;padding:10px 16px;border-radius:99px;z-index:30;font-size:14px;max-width:90vw;text-align:center}
+.vazio{text-align:center;color:var(--suave);padding:30px 10px}
+.carregando{text-align:center;color:var(--suave);padding:40px}
+.hist{font-size:13px;border-top:1px solid var(--linha);padding:8px 0}
+.oculto{display:none!important}
+@media (min-width:600px){ .cont{grid-template-columns:110px 1fr 130px} }
+</style>
+</head>
+<body>
+<div id="app"><div class="carregando">Carregando…</div></div>
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+<script>
+// Atualização automática: confere versão nova ao abrir e a cada 6 horas
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', async () => {
+    try {
+      const reg = await navigator.serviceWorker.register('sw.js');
+      const verificar = () => reg.update().catch(() => {});
+      verificar();
+      setInterval(verificar, 6 * 60 * 60 * 1000);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) verificar(); });
+      let recarregou = false;
+      const recarregar = () => { if (recarregou) return; recarregou = true; location.reload(); };
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        // Nunca recarrega no meio de uma contagem: espera o caixa ser salvo
+        const ocupado = typeof window.caixaOcupada === 'function' && window.caixaOcupada();
+        if (!ocupado) return recarregar();
+        const aviso = document.createElement('button');
+        aviso.textContent = 'Versão nova do app disponível. Salve o caixa e toque aqui para atualizar.';
+        aviso.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:40;border:0;padding:12px;background:#f4b400;font-weight:700';
+        aviso.onclick = () => { if (!window.caixaOcupada() || confirm('Ainda há um caixa não salvo. Atualizar mesmo assim?')) recarregar(); };
+        document.body.append(aviso);
+      });
+    } catch (e) { /* sem service worker: o app funciona normalmente online */ }
+  });
+}
+</script>
+</body>
+</html>

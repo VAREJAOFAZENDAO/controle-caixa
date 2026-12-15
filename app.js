@@ -1,0 +1,541 @@
+// Controle de Caixa - Varejão Fazendão
+// App de uma página. Dados no Supabase; as regras de quem pode alterar ficam no banco.
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/+esm';
+
+const C = window.CAIXA_CONFIG;
+const sb = createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true }
+});
+
+// [campo, valor em centavos, rótulo, rótulo curto]
+const MOEDAS = [
+  ['m005', 5, '5 centavos', 'R$ 0,05'],
+  ['m010', 10, '10 centavos', 'R$ 0,10'],
+  ['m025', 25, '25 centavos', 'R$ 0,25'],
+  ['m050', 50, '50 centavos', 'R$ 0,50'],
+  ['m100', 100, '1 real', 'R$ 1,00'],
+];
+const NOTAS = [
+  ['n2', 200, 'Nota de 2', 'R$ 2'],
+  ['n5', 500, 'Nota de 5', 'R$ 5'],
+  ['n10', 1000, 'Nota de 10', 'R$ 10'],
+  ['n20', 2000, 'Nota de 20', 'R$ 20'],
+  ['n50', 5000, 'Nota de 50', 'R$ 50'],
+  ['n100', 10000, 'Nota de 100', 'R$ 100'],
+];
+const TURNOS = ['', 'Manhã', 'Tarde', 'Noite', 'Dia todo'];
+
+// ---------- utilidades ----------
+const brl = (centavos) => (centavos / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const reaisParaCent = (v) => Math.round(Number(v || 0) * 100);
+const hojeLocal = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const diasAtras = (n) => { const d = new Date(); d.setDate(d.getDate() - n); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const dataBR = (iso) => { const [a, m, d] = String(iso).slice(0, 10).split('-'); return `${d}/${m}/${a}`; };
+const diaSemana = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' });
+const horaBR = (ts) => new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const dataHoraBR = (ts) => new Date(ts).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+function h(tag, attrs, ...filhos) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else if (v === true) el.setAttribute(k, '');
+    else el.setAttribute(k, v);
+  }
+  for (const f of filhos.flat()) {
+    if (f == null || f === false) continue;
+    el.append(f instanceof Node ? f : document.createTextNode(String(f)));
+  }
+  return el;
+}
+
+function toast(msg, ms = 2600) {
+  const t = h('div', { class: 'toast', role: 'status' }, msg);
+  document.body.append(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+function modal(titulo, conteudo, botoes) {
+  return new Promise((resolve) => {
+    const fundo = h('div', { class: 'modal-fundo' });
+    const fechar = (v) => { fundo.remove(); resolve(v); };
+    const caixa = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' },
+      h('h3', {}, titulo), conteudo,
+      h('div', { class: 'acoes' }, botoes.map(b => h('button', { class: 'btn ' + (b.classe || 'sec'), onclick: () => fechar(b.valor) }, b.texto)))
+    );
+    fundo.addEventListener('click', (e) => { if (e.target === fundo) fechar(null); });
+    fundo.append(caixa);
+    document.body.append(fundo);
+    caixa.querySelector('.btn.pri, .btn.perigo')?.focus();
+  });
+}
+
+function traduzErro(e) {
+  const m = String(e?.message || e || '');
+  if (/Invalid login credentials/i.test(m)) return 'E-mail ou senha incorretos.';
+  if (/Email not confirmed/i.test(m)) return 'E-mail ainda não confirmado. Peça para a dona confirmar no painel.';
+  if (/row-level security|permission denied|violates row-level/i.test(m)) return 'Você não tem permissão para isso.';
+  if (/Failed to fetch|NetworkError|network/i.test(m)) return 'Sem internet. Confira a conexão e tente de novo.';
+  if (/suprimento_completo/.test(m)) return 'Suprimento precisa de valor e foto.';
+  return 'Algo deu errado: ' + m;
+}
+
+// ---------- estado ----------
+const S = {
+  eu: null,          // { id, nome, papel }
+  nomes: {},         // user_id -> nome
+  aba: 'novo',
+  form: null,
+  editando: null,    // registro sendo alterado (só dona)
+  filtro: { de: diasAtras(30), ate: hojeLocal() },
+};
+const ehDona = () => S.eu?.papel === 'dona';
+const nomeDe = (id) => S.nomes[id] || 'Alguém';
+
+function formVazio() {
+  const f = { data_caixa: hojeLocal(), turno: '', tem_suprimento: false, valor_suprimento: '', foto: null, fotoUrl: null, foto_suprimento: null, observacao: '' };
+  for (const [c] of [...MOEDAS, ...NOTAS]) f[c] = 0;
+  return f;
+}
+function formDeRegistro(r) {
+  const f = formVazio();
+  for (const k of Object.keys(f)) if (k in r && r[k] != null) f[k] = r[k];
+  f.valor_suprimento = r.valor_suprimento != null ? String(r.valor_suprimento).replace('.', ',') : '';
+  f.foto = null;
+  return f;
+}
+const centMoedas = (f) => MOEDAS.reduce((s, [c, v]) => s + (Number(f[c]) || 0) * v, 0);
+const centNotas = (f) => NOTAS.reduce((s, [c, v]) => s + (Number(f[c]) || 0) * v, 0);
+function lerReais(txt) {
+  let s = String(txt || '').trim();
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');      // 1.500,50
+  else if (!/^\d+\.\d{1,2}$/.test(s)) s = s.replace(/\./g, '');          // 1.500 -> 1500 ; 100.5 fica decimal
+  return reaisParaCent(s);
+}
+const valorSupCent = (f) => lerReais(f.valor_suprimento);
+function formSujo() {
+  const f = S.form; if (!f) return false;
+  return !!S.editando || centMoedas(f) + centNotas(f) > 0 || f.tem_suprimento || !!f.observacao;
+}
+window.caixaOcupada = formSujo;
+
+// ---------- início ----------
+const raiz = document.getElementById('app');
+
+async function iniciar() {
+  if (!C || /COLE_AQUI/.test(C.SUPABASE_URL)) {
+    raiz.replaceChildren(h('div', { class: 'login' }, h('div', { class: 'erro' }, 'App ainda não configurado: preencha o arquivo config.js com os dados do Supabase.')));
+    return;
+  }
+  const { data } = await sb.auth.getSession();
+  if (data.session) await entrou(data.session.user); else telaLogin();
+  sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') { S.eu = null; telaLogin(); } });
+}
+
+function telaLogin(msgErro) {
+  const email = h('input', { type: 'email', id: 'email', autocomplete: 'username', inputmode: 'email', required: true });
+  const senha = h('input', { type: 'password', id: 'senha', autocomplete: 'current-password', required: true });
+  const erro = h('div', { class: msgErro ? 'erro' : 'erro oculto' }, msgErro || '');
+  const btn = h('button', { class: 'btn pri', type: 'submit' }, 'Entrar');
+  const form = h('form', {
+    onsubmit: async (e) => {
+      e.preventDefault(); btn.disabled = true; btn.textContent = 'Entrando…'; erro.classList.add('oculto');
+      const { data, error } = await sb.auth.signInWithPassword({ email: email.value.trim(), password: senha.value });
+      if (error) { erro.textContent = traduzErro(error); erro.classList.remove('oculto'); btn.disabled = false; btn.textContent = 'Entrar'; return; }
+      await entrou(data.user);
+    }
+  },
+    h('div', { class: 'campo-l' }, h('label', { class: 'campo', for: 'email' }, 'E-mail'), email),
+    h('div', { class: 'campo-l' }, h('label', { class: 'campo', for: 'senha' }, 'Senha'), senha),
+    erro, btn
+  );
+  raiz.replaceChildren(h('div', { class: 'login' },
+    h('img', { class: 'logo', src: 'icons/icon-192.png', alt: '' }),
+    h('h1', {}, C.NOME_LOJA), form,
+    h('p', { style: 'text-align:center;color:var(--suave);font-size:12px;margin-top:24px' }, 'Versão ' + C.VERSAO)
+  ));
+}
+
+async function entrou(user) {
+  raiz.replaceChildren(h('div', { class: 'carregando' }, 'Carregando…'));
+  const { data, error } = await sb.from('papeis').select('user_id,nome,papel');
+  if (error) { telaLogin(traduzErro(error)); return; }
+  S.nomes = Object.fromEntries((data || []).map(p => [p.user_id, p.nome]));
+  const meu = (data || []).find(p => p.user_id === user.id);
+  if (!meu) {
+    raiz.replaceChildren(h('div', { class: 'login' },
+      h('div', { class: 'aviso' }, 'Seu acesso ainda não foi liberado. Peça para a dona liberar seu e-mail.'),
+      h('button', { class: 'btn sec', onclick: () => sb.auth.signOut() }, 'Sair')));
+    return;
+  }
+  S.eu = { id: user.id, nome: meu.nome, papel: meu.papel };
+  S.form = formVazio();
+  S.aba = 'novo';
+  desenhar();
+}
+
+// ---------- casca ----------
+let principal, barraTotais;
+function desenhar() {
+  const abas = [['novo', S.editando ? 'Alterando' : 'Novo caixa'], ['lista', 'Caixas salvos']];
+  if (ehDona()) abas.push(['hist', 'Alterações']);
+  principal = h('main');
+  barraTotais = h('div', { class: 'totais oculto' });
+  raiz.replaceChildren(
+    h('header', {},
+      h('h1', {}, C.NOME_LOJA),
+      h('div', { class: 'quem' }, S.eu.nome, h('br'), ehDona() ? 'Dona' : 'Funcionária'),
+      h('button', { onclick: sair }, 'Sair')),
+    principal, barraTotais
+  );
+  principal.append(h('div', { class: 'abas', role: 'tablist' },
+    abas.map(([id, txt]) => h('button', { role: 'tab', 'aria-selected': String(S.aba === id), onclick: () => trocarAba(id) }, txt))));
+  const area = h('div');
+  principal.append(area);
+  if (S.aba === 'novo') telaForm(area);
+  else if (S.aba === 'lista') telaLista(area);
+  else telaHistorico(area);
+}
+async function trocarAba(id) {
+  if (S.aba === 'novo' && id !== 'novo' && S.editando) {
+    const ok = await modal('Sair da alteração?', h('p', {}, 'As mudanças que você não salvou serão perdidas.'),
+      [{ texto: 'Continuar alterando', valor: false }, { texto: 'Sair', valor: true, classe: 'perigo' }]);
+    if (!ok) return;
+    S.editando = null; S.form = formVazio();
+  }
+  S.aba = id; desenhar(); window.scrollTo(0, 0);
+}
+async function sair() {
+  if (formSujo()) {
+    const ok = await modal('Sair do app?', h('p', {}, 'Tem um caixa preenchido que ainda não foi salvo.'),
+      [{ texto: 'Voltar', valor: false }, { texto: 'Sair mesmo assim', valor: true, classe: 'perigo' }]);
+    if (!ok) return;
+  }
+  await sb.auth.signOut();
+}
+
+// ---------- formulário ----------
+function telaForm(area) {
+  const f = S.form;
+  const subs = {};
+  const tot = {};
+
+  const atualizar = () => {
+    for (const [c, v] of [...MOEDAS, ...NOTAS]) subs[c].textContent = brl((Number(f[c]) || 0) * v);
+    const cm = centMoedas(f), cn = centNotas(f);
+    tot.moedasCard.textContent = brl(cm);
+    tot.notasCard.textContent = brl(cn);
+    tot.moedas.textContent = brl(cm);
+    tot.notas.textContent = brl(cn);
+    tot.geral.textContent = brl(cm + cn);
+    const vs = valorSupCent(f);
+    tot.supLinha.classList.toggle('oculto', !f.tem_suprimento);
+    tot.sup.textContent = brl(vs);
+    tot.semSup.textContent = brl(cm + cn - vs);
+  };
+
+  const contador = ([c, , rotulo, curto]) => {
+    const inp = h('input', { type: 'number', inputmode: 'numeric', min: '0', step: '1', value: String(f[c] || 0), 'aria-label': 'Quantidade de ' + rotulo });
+    inp.addEventListener('focus', () => inp.select());
+    inp.addEventListener('input', () => { const n = parseInt(inp.value, 10); f[c] = isNaN(n) || n < 0 ? 0 : n; atualizar(); });
+    inp.addEventListener('blur', () => { inp.value = String(f[c]); });
+    const mudar = (d) => { f[c] = Math.max(0, (Number(f[c]) || 0) + d); inp.value = String(f[c]); atualizar(); };
+    subs[c] = h('div', { class: 'sub' });
+    return h('div', { class: 'cont' },
+      h('div', { class: 'rot' }, curto, h('small', {}, rotulo)),
+      h('div', { class: 'passo' },
+        h('button', { type: 'button', 'aria-label': 'Menos', onclick: () => mudar(-1) }, '−'),
+        inp,
+        h('button', { type: 'button', 'aria-label': 'Mais', onclick: () => mudar(1) }, '+')),
+      subs[c]);
+  };
+
+  if (S.editando) {
+    area.append(h('div', { class: 'aviso' },
+      `Você está alterando o caixa de ${dataBR(S.editando.data_caixa)} feito por ${nomeDe(S.editando.criado_por)}. A versão antiga fica guardada em "Alterações".`));
+  }
+
+  // Dados do caixa
+  const dataInp = h('input', { type: 'date', id: 'data', value: f.data_caixa, onchange: (e) => { f.data_caixa = e.target.value; } });
+  const turnoSel = h('select', { id: 'turno', onchange: (e) => { f.turno = e.target.value; } },
+    TURNOS.map(t => h('option', { value: t, selected: f.turno === t }, t || 'Escolha…')));
+  area.append(h('section', { class: 'cartao' },
+    h('h2', {}, 'Dados do caixa'),
+    h('div', { class: 'linha2' },
+      h('div', {}, h('label', { class: 'campo', for: 'data' }, 'Data'), dataInp),
+      h('div', {}, h('label', { class: 'campo', for: 'turno' }, 'Turno'), turnoSel))));
+
+  tot.moedasCard = h('span');
+  area.append(h('section', { class: 'cartao' },
+    h('h2', {}, 'Moedas (quantidade)'), MOEDAS.map(contador),
+    h('div', { class: 'subtotal' }, h('span', {}, 'Total em moedas'), tot.moedasCard)));
+
+  tot.notasCard = h('span');
+  area.append(h('section', { class: 'cartao' },
+    h('h2', {}, 'Notas (quantidade)'), NOTAS.map(contador),
+    h('div', { class: 'subtotal' }, h('span', {}, 'Total em notas'), tot.notasCard)));
+
+  // Suprimento
+  const blocoSup = h('div', { class: f.tem_suprimento ? '' : 'oculto' });
+  const chk = h('input', { type: 'checkbox', id: 'temsup', checked: f.tem_suprimento,
+    onchange: (e) => { f.tem_suprimento = e.target.checked; blocoSup.classList.toggle('oculto', !f.tem_suprimento); atualizar(); } });
+  const valorSup = h('input', { type: 'text', id: 'valorsup', inputmode: 'decimal', placeholder: '0,00', value: f.valor_suprimento,
+    oninput: (e) => { f.valor_suprimento = e.target.value.replace(/[^\d,.]/g, ''); atualizar(); } });
+  const prev = h('img', { class: 'foto-prev oculto', alt: 'Foto do suprimento' });
+  const fotoStatus = h('div', { class: 'aviso' }, 'A foto do papel do suprimento assinado é obrigatória.');
+  const mostrarFoto = (url, texto) => { prev.src = url; prev.classList.remove('oculto'); fotoStatus.textContent = texto; fotoStatus.className = 'aviso'; };
+  if (f.foto) mostrarFoto(URL.createObjectURL(f.foto), 'Foto pronta. Ela será enviada ao salvar.');
+  else if (f.foto_suprimento) {
+    fotoStatus.textContent = 'Foto já salva neste caixa. Tire outra só se quiser trocar.';
+    sb.storage.from('suprimentos').createSignedUrl(f.foto_suprimento, 3600).then(({ data }) => { if (data?.signedUrl) { prev.src = data.signedUrl; prev.classList.remove('oculto'); } });
+  }
+  const pegarFoto = async (input) => {
+    const arq = input.files?.[0]; input.value = '';
+    if (!arq) return;
+    fotoStatus.textContent = 'Preparando foto…';
+    f.foto = await comprimir(arq);
+    mostrarFoto(URL.createObjectURL(f.foto), 'Foto pronta. Ela será enviada ao salvar.');
+  };
+  const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'oculto', onchange: (e) => pegarFoto(e.target) });
+  const galeria = h('input', { type: 'file', accept: 'image/*', class: 'oculto', onchange: (e) => pegarFoto(e.target) });
+  blocoSup.append(
+    h('div', { style: 'margin-top:12px' }, h('label', { class: 'campo', for: 'valorsup' }, 'Valor do suprimento (R$)'), valorSup),
+    h('div', { class: 'foto-btns' },
+      h('button', { type: 'button', class: 'btn pri', style: 'width:auto;flex:1', onclick: () => camera.click() }, '📷 Tirar foto do suprimento assinado'),
+      h('button', { type: 'button', class: 'btn sec', onclick: () => galeria.click() }, 'Escolher da galeria')),
+    camera, galeria, fotoStatus, prev);
+  area.append(h('section', { class: 'cartao' },
+    h('h2', {}, 'Suprimento'),
+    h('label', { class: 'chave', for: 'temsup' }, h('span', {}, 'Vai ter suprimento?'), chk),
+    blocoSup));
+
+  // Observação
+  area.append(h('section', { class: 'cartao' },
+    h('h2', {}, 'Observação (opcional)'),
+    h('textarea', { id: 'obs', 'aria-label': 'Observação', placeholder: 'Ex.: troco separado, diferença encontrada…', oninput: (e) => { f.observacao = e.target.value; } }, f.observacao || '')));
+
+  if (S.editando) area.append(h('button', { class: 'btn sec', style: 'width:100%', onclick: () => trocarAba('lista') }, 'Cancelar alteração'));
+
+  // Barra de totais fixa
+  tot.moedas = h('b'); tot.notas = h('b'); tot.geral = h('b');
+  tot.sup = h('b', { style: 'display:inline;font-size:13px' }); tot.semSup = h('b', { style: 'display:inline;font-size:13px' });
+  tot.supLinha = h('div', { style: 'font-size:12px;color:var(--suave);margin-top:4px' }, 'Suprimento: ', tot.sup, '  ·  Total sem o suprimento: ', tot.semSup);
+  const btnSalvar = h('button', { class: 'btn pri', onclick: () => salvar(btnSalvar) }, S.editando ? 'Salvar alteração' : 'Salvar caixa');
+  barraTotais.replaceChildren(h('div', { class: 'in' },
+    h('div', { class: 'grade' },
+      h('div', {}, 'Moedas', tot.moedas),
+      h('div', {}, 'Notas', tot.notas),
+      h('div', { class: 'geral' }, 'Total (moedas + notas)', tot.geral)),
+    tot.supLinha, btnSalvar));
+  barraTotais.classList.remove('oculto');
+  atualizar();
+}
+
+async function comprimir(arquivo) {
+  try {
+    const url = URL.createObjectURL(arquivo);
+    const img = await new Promise((ok, falha) => { const i = new Image(); i.onload = () => ok(i); i.onerror = falha; i.src = url; });
+    const max = 1600, esc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(img.naturalWidth * esc); cv.height = Math.round(img.naturalHeight * esc);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    URL.revokeObjectURL(url);
+    const blob = await new Promise(ok => cv.toBlob(ok, 'image/jpeg', 0.82));
+    return blob || arquivo;
+  } catch { return arquivo; }
+}
+
+async function salvar(btn) {
+  const f = S.form;
+  const cm = centMoedas(f), cn = centNotas(f), vs = valorSupCent(f);
+  if (!f.data_caixa) { toast('Escolha a data do caixa.'); return; }
+  if (f.tem_suprimento) {
+    if (vs <= 0) { toast('Digite o valor do suprimento.'); document.getElementById('valorsup')?.focus(); return; }
+    if (!f.foto && !f.foto_suprimento) { toast('Tire a foto do suprimento assinado.'); return; }
+  }
+  const resumo = h('div', {},
+    h('table', { class: 'tabela' },
+      h('tr', {}, h('td', {}, 'Data'), h('td', {}, dataBR(f.data_caixa) + (f.turno ? ' · ' + f.turno : '')), h('td')),
+      h('tr', {}, h('td', {}, 'Moedas'), h('td'), h('td', {}, brl(cm))),
+      h('tr', {}, h('td', {}, 'Notas'), h('td'), h('td', {}, brl(cn))),
+      h('tr', { class: 'tot' }, h('td', {}, 'Total'), h('td'), h('td', {}, brl(cm + cn))),
+      f.tem_suprimento ? h('tr', {}, h('td', {}, 'Suprimento'), h('td'), h('td', {}, brl(vs))) : null),
+    cm + cn === 0 ? h('div', { class: 'aviso' }, 'Atenção: nenhuma moeda ou nota foi contada.') : null,
+    !ehDona() ? h('div', { class: 'aviso' }, 'Depois de salvo, você não poderá alterar este caixa. Só a dona pode. Você ainda poderá acrescentar observações.') : null);
+  const ok = await modal(S.editando ? 'Confirmar alteração?' : 'Confirmar e salvar?', resumo,
+    [{ texto: 'Revisar', valor: false }, { texto: 'Salvar', valor: true, classe: 'pri' }]);
+  if (!ok) return;
+
+  btn.disabled = true; btn.textContent = 'Salvando…';
+  try {
+    let caminhoFoto = f.tem_suprimento ? f.foto_suprimento : null;
+    if (f.tem_suprimento && f.foto) {
+      const aleatorio = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
+      caminhoFoto = `${S.eu.id}/${f.data_caixa}/${aleatorio}.jpg`;
+      const { error: eUp } = await sb.storage.from('suprimentos').upload(caminhoFoto, f.foto, { contentType: 'image/jpeg', upsert: false });
+      if (eUp) throw eUp;
+    }
+    const dados = {
+      data_caixa: f.data_caixa, turno: f.turno || null,
+      tem_suprimento: !!f.tem_suprimento,
+      valor_suprimento: f.tem_suprimento ? vs / 100 : null,
+      foto_suprimento: caminhoFoto,
+      observacao: (f.observacao || '').trim() || null,
+    };
+    for (const [c] of [...MOEDAS, ...NOTAS]) dados[c] = Number(f[c]) || 0;
+    const q = S.editando
+      ? sb.from('fechamentos').update(dados).eq('id', S.editando.id).select('id').single()
+      : sb.from('fechamentos').insert(dados).select('id').single();
+    const { error } = await q;
+    if (error) throw error;
+    toast(S.editando ? 'Alteração salva!' : 'Caixa salvo!');
+    S.editando = null; S.form = formVazio(); S.aba = 'lista'; desenhar(); window.scrollTo(0, 0);
+  } catch (e) {
+    toast(traduzErro(e), 4500);
+    btn.disabled = false; btn.textContent = S.editando ? 'Salvar alteração' : 'Salvar caixa';
+  }
+}
+
+// ---------- lista ----------
+async function telaLista(area) {
+  barraTotais.classList.add('oculto');
+  const de = h('input', { type: 'date', id: 'de', value: S.filtro.de });
+  const ate = h('input', { type: 'date', id: 'ate', value: S.filtro.ate });
+  const lista = h('div', {}, h('div', { class: 'carregando' }, 'Carregando…'));
+  const carregar = async () => {
+    S.filtro = { de: de.value || diasAtras(30), ate: ate.value || hojeLocal() };
+    lista.replaceChildren(h('div', { class: 'carregando' }, 'Carregando…'));
+    const { data, error } = await sb.from('fechamentos').select('*')
+      .gte('data_caixa', S.filtro.de).lte('data_caixa', S.filtro.ate)
+      .order('data_caixa', { ascending: false }).order('criado_em', { ascending: false }).limit(500);
+    if (error) { lista.replaceChildren(h('div', { class: 'erro' }, traduzErro(error))); return; }
+    if (!data.length) { lista.replaceChildren(h('div', { class: 'vazio' }, 'Nenhum caixa salvo neste período.')); return; }
+    const total = data.reduce((s, r) => s + reaisParaCent(r.total_geral), 0);
+    const frag = [h('div', { class: 'resumo' }, h('span', {}, `${data.length} caixa(s)`), h('span', {}, 'Soma: ', h('b', {}, brl(total))))];
+    let diaAtual = null;
+    for (const r of data) {
+      if (r.data_caixa !== diaAtual) {
+        diaAtual = r.data_caixa;
+        const somaDia = data.filter(x => x.data_caixa === diaAtual).reduce((s, x) => s + reaisParaCent(x.total_geral), 0);
+        frag.push(h('div', { class: 'dia' }, diaSemana(diaAtual), ' — ', brl(somaDia)));
+      }
+      frag.push(h('button', { class: 'item', onclick: () => telaDetalhe(r) },
+        h('div', { class: 'top' },
+          h('span', { class: 'valor' }, brl(reaisParaCent(r.total_geral))),
+          h('span', {}, r.tem_suprimento ? h('span', { class: 'selo sup' }, 'Suprimento') : null,
+            r.alterado_em ? h('span', { class: 'selo alt' }, 'Alterado') : null)),
+        h('div', { class: 'meta' }, (r.turno ? r.turno + ' · ' : '') + `por ${nomeDe(r.criado_por)} às ${horaBR(r.criado_em)}`),
+        h('div', { class: 'meta' }, `Moedas ${brl(reaisParaCent(r.total_moedas))} · Notas ${brl(reaisParaCent(r.total_notas))}`)));
+    }
+    lista.replaceChildren(...frag);
+  };
+  area.append(
+    h('div', { class: 'filtro' },
+      h('div', {}, h('label', { class: 'campo', for: 'de' }, 'De'), de),
+      h('div', {}, h('label', { class: 'campo', for: 'ate' }, 'Até'), ate),
+      h('button', { class: 'btn sec', onclick: carregar }, 'Buscar')),
+    lista);
+  carregar();
+}
+
+// ---------- detalhe ----------
+async function telaDetalhe(r) {
+  barraTotais.classList.add('oculto');
+  const area = h('div');
+  principal.replaceChildren(principal.firstChild, area);
+  window.scrollTo(0, 0);
+
+  const linhas = (lista) => lista.map(([c, v, , curto]) =>
+    h('tr', {}, h('td', {}, curto), h('td', {}, String(r[c] || 0) + ' un.'), h('td', {}, brl((r[c] || 0) * v))));
+
+  area.append(
+    h('button', { class: 'voltar', onclick: () => { S.aba = 'lista'; desenhar(); } }, '← Voltar'),
+    h('section', { class: 'cartao' },
+      h('h2', {}, `Caixa de ${dataBR(r.data_caixa)}${r.turno ? ' · ' + r.turno : ''}`),
+      h('div', { class: 'meta', style: 'font-size:13px;color:var(--suave)' },
+        `Feito por ${nomeDe(r.criado_por)} em ${dataHoraBR(r.criado_em)}`,
+        r.alterado_em ? h('div', {}, `Alterado por ${nomeDe(r.alterado_por)} em ${dataHoraBR(r.alterado_em)}`) : null)),
+    h('section', { class: 'cartao' }, h('h2', {}, 'Moedas'),
+      h('table', { class: 'tabela' }, linhas(MOEDAS),
+        h('tr', { class: 'tot' }, h('td', {}, 'Total moedas'), h('td'), h('td', {}, brl(reaisParaCent(r.total_moedas)))))),
+    h('section', { class: 'cartao' }, h('h2', {}, 'Notas'),
+      h('table', { class: 'tabela' }, linhas(NOTAS),
+        h('tr', { class: 'tot' }, h('td', {}, 'Total notas'), h('td'), h('td', {}, brl(reaisParaCent(r.total_notas)))))),
+    h('section', { class: 'cartao' },
+      h('table', { class: 'tabela' },
+        h('tr', { class: 'tot' }, h('td', {}, 'TOTAL (moedas + notas)'), h('td'), h('td', { style: 'font-size:18px;color:var(--verde-esc)' }, brl(reaisParaCent(r.total_geral)))))));
+
+  if (r.tem_suprimento) {
+    const img = h('img', { class: 'foto-prev', alt: 'Foto do suprimento assinado' });
+    const link = h('a', { target: '_blank', rel: 'noopener' }, img);
+    area.append(h('section', { class: 'cartao' }, h('h2', {}, 'Suprimento'),
+      h('div', {}, 'Valor: ', h('b', {}, brl(reaisParaCent(r.valor_suprimento)))),
+      h('div', { style: 'font-size:13px;color:var(--suave)' }, 'Total sem o suprimento: ', brl(reaisParaCent(r.total_geral) - reaisParaCent(r.valor_suprimento))),
+      r.foto_suprimento ? link : h('div', { class: 'aviso' }, 'Sem foto.')));
+    if (r.foto_suprimento) {
+      const { data } = await sb.storage.from('suprimentos').createSignedUrl(r.foto_suprimento, 3600);
+      if (data?.signedUrl) { img.src = data.signedUrl; link.href = data.signedUrl; }
+    }
+  }
+  if (r.observacao) area.append(h('section', { class: 'cartao' }, h('h2', {}, 'Observação'), h('div', { style: 'white-space:pre-wrap' }, r.observacao)));
+
+  // Observações acrescentadas
+  const listaAd = h('div', {}, 'Carregando…');
+  const txt = h('textarea', { 'aria-label': 'Acrescentar observação', placeholder: 'Escreva aqui o que precisa acrescentar…' });
+  const btnAd = h('button', { class: 'btn sec', style: 'margin-top:8px;width:100%' }, 'Acrescentar observação');
+  const carregarAd = async () => {
+    const { data, error } = await sb.from('adendos').select('*').eq('fechamento_id', r.id).order('criado_em');
+    if (error) { listaAd.replaceChildren(h('div', { class: 'erro' }, traduzErro(error))); return; }
+    listaAd.replaceChildren(...(data.length ? data.map(a => h('div', { class: 'adendo' },
+      h('small', {}, `${nomeDe(a.criado_por)} · ${dataHoraBR(a.criado_em)}`),
+      h('div', { style: 'white-space:pre-wrap' }, a.texto))) : [h('div', { style: 'color:var(--suave);font-size:14px' }, 'Nenhuma observação acrescentada.')]));
+  };
+  btnAd.addEventListener('click', async () => {
+    const t = txt.value.trim(); if (!t) { toast('Escreva a observação primeiro.'); return; }
+    btnAd.disabled = true;
+    const { error } = await sb.from('adendos').insert({ fechamento_id: r.id, texto: t });
+    btnAd.disabled = false;
+    if (error) { toast(traduzErro(error)); return; }
+    txt.value = ''; toast('Observação acrescentada.'); carregarAd();
+  });
+  area.append(h('section', { class: 'cartao' }, h('h2', {}, 'Observações acrescentadas'), listaAd, txt, btnAd));
+  carregarAd();
+
+  if (ehDona()) {
+    area.append(h('section', { class: 'cartao' }, h('h2', {}, 'Só a dona'),
+      h('div', { style: 'display:flex;gap:8px' },
+        h('button', { class: 'btn sec', style: 'flex:1', onclick: () => { S.editando = r; S.form = formDeRegistro(r); S.aba = 'novo'; desenhar(); window.scrollTo(0, 0); } }, 'Alterar'),
+        h('button', { class: 'btn perigo', style: 'flex:1', onclick: async () => {
+          const ok = await modal('Apagar este caixa?', h('p', {}, `Caixa de ${dataBR(r.data_caixa)} de ${brl(reaisParaCent(r.total_geral))}. Uma cópia fica guardada em "Alterações".`),
+            [{ texto: 'Cancelar', valor: false }, { texto: 'Apagar', valor: true, classe: 'perigo' }]);
+          if (!ok) return;
+          const { error } = await sb.from('fechamentos').delete().eq('id', r.id);
+          if (error) { toast(traduzErro(error)); return; }
+          toast('Caixa apagado.'); S.aba = 'lista'; desenhar();
+        } }, 'Apagar'))));
+  }
+}
+
+// ---------- histórico (dona) ----------
+async function telaHistorico(area) {
+  barraTotais.classList.add('oculto');
+  area.append(h('div', { class: 'carregando' }, 'Carregando…'));
+  const { data, error } = await sb.from('historico').select('*').order('feito_em', { ascending: false }).limit(200);
+  if (error) { area.replaceChildren(h('div', { class: 'erro' }, traduzErro(error))); return; }
+  if (!data.length) { area.replaceChildren(h('div', { class: 'vazio' }, 'Nenhuma alteração feita até agora.')); return; }
+  area.replaceChildren(h('section', { class: 'cartao' },
+    h('h2', {}, 'Versões antigas guardadas'),
+    data.map(x => {
+      const v = x.versao_anterior || {};
+      return h('div', { class: 'hist' },
+        h('b', {}, x.acao === 'apagado' ? 'Apagado' : 'Alterado'), ` em ${dataHoraBR(x.feito_em)} por ${nomeDe(x.feito_por)}`,
+        h('div', { style: 'color:var(--suave)' },
+          `Caixa de ${v.data_caixa ? dataBR(v.data_caixa) : '?'} feito por ${nomeDe(v.criado_por)} · total antes: ${brl(reaisParaCent(v.total_geral))}` +
+          (v.tem_suprimento ? ` · suprimento ${brl(reaisParaCent(v.valor_suprimento))}` : '')));
+    })));
+}
+
+iniciar();
