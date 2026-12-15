@@ -96,16 +96,22 @@ const S = {
 const ehDona = () => S.eu?.papel === 'dona';
 const nomeDe = (id) => S.nomes[id] || 'Alguém';
 
+const novoSup = () => ({ valor: '', foto: null, path: null });
+// Lista de suprimentos de um registro (aceita registros antigos com uma foto só)
+function supsDe(r) {
+  if (Array.isArray(r.suprimentos) && r.suprimentos.length) return r.suprimentos;
+  return r.tem_suprimento ? [{ valor: Number(r.valor_suprimento || 0), foto: r.foto_suprimento }] : [];
+}
 function formVazio() {
-  const f = { data_caixa: hojeLocal(), turno: '', tipo: 'fechamento', tem_suprimento: false, valor_suprimento: '', foto: null, fotoUrl: null, foto_suprimento: null, observacao: '' };
+  const f = { data_caixa: hojeLocal(), turno: '', tipo: 'fechamento', tem_suprimento: false, sups: [novoSup()], observacao: '' };
   for (const [c] of [...MOEDAS, ...NOTAS]) f[c] = 0;
   return f;
 }
 function formDeRegistro(r) {
   const f = formVazio();
   for (const k of Object.keys(f)) if (k in r && r[k] != null) f[k] = r[k];
-  f.valor_suprimento = r.valor_suprimento != null ? String(r.valor_suprimento).replace('.', ',') : '';
-  f.foto = null;
+  const lista = supsDe(r).map(x => ({ valor: String(x.valor ?? '').replace('.', ','), foto: null, path: x.foto || null }));
+  f.sups = lista.length ? lista : [novoSup()];
   return f;
 }
 const centMoedas = (f) => MOEDAS.reduce((s, [c, v]) => s + (Number(f[c]) || 0) * v, 0);
@@ -116,7 +122,7 @@ function lerReais(txt) {
   else if (!/^\d+\.\d{1,2}$/.test(s)) s = s.replace(/\./g, '');          // 1.500 -> 1500 ; 100.5 fica decimal
   return reaisParaCent(s);
 }
-const valorSupCent = (f) => lerReais(f.valor_suprimento);
+const valorSupCent = (f) => f.tem_suprimento ? f.sups.reduce((t, x) => t + lerReais(x.valor), 0) : 0;
 function formSujo() {
   const f = S.form; if (!f) return false;
   return !!S.editando || centMoedas(f) + centNotas(f) > 0 || f.tem_suprimento || !!f.observacao;
@@ -285,35 +291,48 @@ function telaForm(area) {
     h('h2', {}, 'Notas (quantidade)'), NOTAS.map(contador),
     h('div', { class: 'subtotal' }, h('span', {}, 'Total em notas'), tot.notasCard)));
 
-  // Suprimento
+  // Suprimento (pode ter vários, cada um com valor e foto)
   const blocoSup = h('div', { class: f.tem_suprimento ? '' : 'oculto' });
+  const listaSup = h('div');
   const chk = h('input', { type: 'checkbox', id: 'temsup', checked: f.tem_suprimento,
     onchange: (e) => { f.tem_suprimento = e.target.checked; blocoSup.classList.toggle('oculto', !f.tem_suprimento); atualizar(); } });
-  const valorSup = h('input', { type: 'text', id: 'valorsup', inputmode: 'decimal', placeholder: '0,00', value: f.valor_suprimento,
-    oninput: (e) => { f.valor_suprimento = e.target.value.replace(/[^\d,.]/g, ''); atualizar(); } });
-  const prev = h('img', { class: 'foto-prev oculto', alt: 'Foto do suprimento' });
-  const fotoStatus = h('div', { class: 'aviso' }, 'A foto do papel do suprimento assinado é obrigatória.');
-  const mostrarFoto = (url, texto) => { prev.src = url; prev.classList.remove('oculto'); fotoStatus.textContent = texto; fotoStatus.className = 'aviso'; };
-  if (f.foto) mostrarFoto(URL.createObjectURL(f.foto), 'Foto pronta. Ela será enviada ao salvar.');
-  else if (f.foto_suprimento) {
-    fotoStatus.textContent = 'Foto já salva neste caixa. Tire outra só se quiser trocar.';
-    sb.storage.from('suprimentos').createSignedUrl(f.foto_suprimento, 3600).then(({ data }) => { if (data?.signedUrl) { prev.src = data.signedUrl; prev.classList.remove('oculto'); } });
-  }
-  const pegarFoto = async (input) => {
-    const arq = input.files?.[0]; input.value = '';
-    if (!arq) return;
-    fotoStatus.textContent = 'Preparando foto…';
-    f.foto = await comprimir(arq);
-    mostrarFoto(URL.createObjectURL(f.foto), 'Foto pronta. Ela será enviada ao salvar.');
+  const desenharSups = () => {
+    listaSup.replaceChildren(...f.sups.map((sp, i) => {
+      const valor = h('input', { type: 'text', inputmode: 'decimal', placeholder: '0,00', value: sp.valor, class: 'valorsup',
+        'aria-label': `Valor do suprimento ${i + 1}`,
+        oninput: (e) => { sp.valor = e.target.value.replace(/[^\d,.]/g, ''); atualizar(); } });
+      const prev = h('img', { class: 'foto-prev oculto', alt: `Foto do suprimento ${i + 1}` });
+      const status = h('div', { class: 'aviso' }, 'Foto do papel assinado obrigatória.');
+      const mostrar = (url, txt) => { prev.src = url; prev.classList.remove('oculto'); status.textContent = txt; };
+      if (sp.foto) mostrar(URL.createObjectURL(sp.foto), 'Foto pronta. Vai junto ao salvar.');
+      else if (sp.path) {
+        status.textContent = 'Foto já salva. Tire outra só se quiser trocar.';
+        sb.storage.from('suprimentos').createSignedUrl(sp.path, 3600).then(({ data }) => { if (data?.signedUrl) { prev.src = data.signedUrl; prev.classList.remove('oculto'); } });
+      }
+      const pegar = async (input) => {
+        const arq = input.files?.[0]; input.value = ''; if (!arq) return;
+        status.textContent = 'Preparando foto…';
+        sp.foto = await comprimir(arq);
+        mostrar(URL.createObjectURL(sp.foto), 'Foto pronta. Vai junto ao salvar.');
+      };
+      const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'oculto', onchange: (e) => pegar(e.target) });
+      const galeria = h('input', { type: 'file', accept: 'image/*', class: 'oculto', onchange: (e) => pegar(e.target) });
+      return h('div', { style: 'border-top:1px solid var(--linha);margin-top:12px;padding-top:12px' },
+        h('div', { style: 'display:flex;justify-content:space-between;align-items:center' },
+          h('b', {}, `Suprimento ${i + 1}`),
+          f.sups.length > 1 ? h('button', { type: 'button', class: 'btn perigo', style: 'min-height:36px;padding:6px 10px',
+            onclick: () => { f.sups.splice(i, 1); desenharSups(); atualizar(); } }, 'Remover') : null),
+        h('label', { class: 'campo', style: 'margin-top:6px' }, 'Valor (R$)'), valor,
+        h('div', { class: 'foto-btns' },
+          h('button', { type: 'button', class: 'btn pri', style: 'width:auto;flex:1', onclick: () => camera.click() }, '📷 Tirar foto do papel assinado'),
+          h('button', { type: 'button', class: 'btn sec', onclick: () => galeria.click() }, 'Galeria')),
+        camera, galeria, status, prev);
+    }));
   };
-  const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'oculto', onchange: (e) => pegarFoto(e.target) });
-  const galeria = h('input', { type: 'file', accept: 'image/*', class: 'oculto', onchange: (e) => pegarFoto(e.target) });
-  blocoSup.append(
-    h('div', { style: 'margin-top:12px' }, h('label', { class: 'campo', for: 'valorsup' }, 'Valor do suprimento (R$)'), valorSup),
-    h('div', { class: 'foto-btns' },
-      h('button', { type: 'button', class: 'btn pri', style: 'width:auto;flex:1', onclick: () => camera.click() }, '📷 Tirar foto do suprimento assinado'),
-      h('button', { type: 'button', class: 'btn sec', onclick: () => galeria.click() }, 'Escolher da galeria')),
-    camera, galeria, fotoStatus, prev);
+  desenharSups();
+  blocoSup.append(listaSup,
+    h('button', { type: 'button', class: 'btn sec', style: 'width:100%;margin-top:12px',
+      onclick: () => { f.sups.push(novoSup()); desenharSups(); listaSup.lastChild?.querySelector('input')?.focus(); } }, '+ Adicionar outro suprimento'));
   area.append(h('section', { class: 'cartao' },
     h('h2', {}, 'Suprimento'),
     h('label', { class: 'chave', for: 'temsup' }, h('span', {}, 'Vai ter suprimento?'), chk),
@@ -360,8 +379,18 @@ async function salvar(btn) {
   const cm = centMoedas(f), cn = centNotas(f), vs = valorSupCent(f);
   if (!f.data_caixa) { toast('Escolha a data do caixa.'); return; }
   if (f.tem_suprimento) {
-    if (vs <= 0) { toast('Digite o valor do suprimento.'); document.getElementById('valorsup')?.focus(); return; }
-    if (!f.foto && !f.foto_suprimento) { toast('Tire a foto do suprimento assinado.'); return; }
+    for (let i = 0; i < f.sups.length; i++) {
+      if (lerReais(f.sups[i].valor) <= 0) { toast(`Digite o valor do suprimento ${i + 1}.`); document.querySelectorAll('.valorsup')[i]?.focus(); return; }
+      if (!f.sups[i].foto && !f.sups[i].path) { toast(`Tire a foto do suprimento ${i + 1}.`); return; }
+    }
+  }
+  let quadro = null;
+  if (f.tipo === 'fechamento') {
+    try {
+      const ab = await buscarAbertura(f.data_caixa, f.turno || null);
+      quadro = ab ? h('div', {}, h('b', {}, 'Conferência com a abertura'), quadroConferencia(reaisParaCent(ab.total_geral), vs, cm + cn))
+                  : h('div', { class: 'aviso' }, 'Não achei a abertura deste dia e turno, então não deu para conferir.');
+    } catch { quadro = h('div', { class: 'aviso' }, 'Sem internet para conferir com a abertura.'); }
   }
   const resumo = h('div', {},
     h('table', { class: 'tabela' },
@@ -370,8 +399,9 @@ async function salvar(btn) {
       h('tr', {}, h('td', {}, 'Moedas'), h('td'), h('td', {}, brl(cm))),
       h('tr', {}, h('td', {}, 'Notas'), h('td'), h('td', {}, brl(cn))),
       h('tr', { class: 'tot' }, h('td', {}, 'Total'), h('td'), h('td', {}, brl(cm + cn))),
-      f.tem_suprimento ? h('tr', {}, h('td', {}, 'Suprimento'), h('td'), h('td', {}, brl(vs))) : null),
+      f.tem_suprimento ? h('tr', {}, h('td', {}, `Suprimento (${f.sups.length})`), h('td'), h('td', {}, brl(vs))) : null),
     cm + cn === 0 ? h('div', { class: 'aviso' }, 'Atenção: nenhuma moeda ou nota foi contada.') : null,
+    quadro,
     !ehDona() ? h('div', { class: 'aviso' }, 'Depois de salvo, você não poderá alterar este caixa. Só a dona pode. Você ainda poderá acrescentar observações.') : null);
   const ok = await modal(S.editando ? 'Confirmar alteração?' : 'Confirmar e salvar?', resumo,
     [{ texto: 'Revisar', valor: false }, { texto: 'Salvar', valor: true, classe: 'pri' }]);
@@ -379,18 +409,25 @@ async function salvar(btn) {
 
   btn.disabled = true; btn.textContent = 'Salvando…';
   try {
-    let caminhoFoto = f.tem_suprimento ? f.foto_suprimento : null;
-    if (f.tem_suprimento && f.foto) {
-      const aleatorio = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
-      caminhoFoto = `${S.eu.id}/${f.data_caixa}/${aleatorio}.jpg`;
-      const { error: eUp } = await sb.storage.from('suprimentos').upload(caminhoFoto, f.foto, { contentType: 'image/jpeg', upsert: false });
-      if (eUp) throw eUp;
+    const listaSup = [];
+    if (f.tem_suprimento) {
+      for (const sp of f.sups) {
+        if (sp.foto) {
+          const aleatorio = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
+          const caminho = `${S.eu.id}/${f.data_caixa}/${aleatorio}.jpg`;
+          const { error: eUp } = await sb.storage.from('suprimentos').upload(caminho, sp.foto, { contentType: 'image/jpeg', upsert: false });
+          if (eUp) throw eUp;
+          sp.path = caminho; sp.foto = null;   // não envia de novo se der erro depois
+        }
+        listaSup.push({ valor: lerReais(sp.valor) / 100, foto: sp.path });
+      }
     }
     const dados = {
       data_caixa: f.data_caixa, turno: f.turno || null, tipo: f.tipo || 'fechamento',
       tem_suprimento: !!f.tem_suprimento,
       valor_suprimento: f.tem_suprimento ? vs / 100 : null,
-      foto_suprimento: caminhoFoto,
+      foto_suprimento: listaSup[0]?.foto || null,
+      suprimentos: listaSup,
       observacao: (f.observacao || '').trim() || null,
     };
     for (const [c] of [...MOEDAS, ...NOTAS]) dados[c] = Number(f[c]) || 0;
@@ -478,16 +515,27 @@ async function telaDetalhe(r) {
         h('tr', { class: 'tot' }, h('td', {}, 'TOTAL (moedas + notas)'), h('td'), h('td', { style: 'font-size:18px;color:var(--verde-esc)' }, brl(reaisParaCent(r.total_geral)))))));
 
   if (r.tem_suprimento) {
-    const img = h('img', { class: 'foto-prev', alt: 'Foto do suprimento assinado' });
-    const link = h('a', { target: '_blank', rel: 'noopener' }, img);
-    area.append(h('section', { class: 'cartao' }, h('h2', {}, 'Suprimento'),
-      h('div', {}, 'Valor: ', h('b', {}, brl(reaisParaCent(r.valor_suprimento)))),
-      h('div', { style: 'font-size:13px;color:var(--suave)' }, 'Total sem o suprimento: ', brl(reaisParaCent(r.total_geral) - reaisParaCent(r.valor_suprimento))),
-      r.foto_suprimento ? link : h('div', { class: 'aviso' }, 'Sem foto.')));
-    if (r.foto_suprimento) {
-      const { data } = await sb.storage.from('suprimentos').createSignedUrl(r.foto_suprimento, 3600);
-      if (data?.signedUrl) { img.src = data.signedUrl; link.href = data.signedUrl; }
-    }
+    const sups = supsDe(r);
+    const cartao = h('section', { class: 'cartao' }, h('h2', {}, sups.length > 1 ? `Suprimentos (${sups.length})` : 'Suprimento'),
+      h('div', {}, 'Total do suprimento: ', h('b', {}, brl(reaisParaCent(r.valor_suprimento)))),
+      h('div', { style: 'font-size:13px;color:var(--suave)' }, 'Total sem o suprimento: ', brl(reaisParaCent(r.total_geral) - reaisParaCent(r.valor_suprimento))));
+    area.append(cartao);
+    sups.forEach((sp, i) => {
+      const img = h('img', { class: 'foto-prev', alt: `Foto do suprimento ${i + 1}` });
+      const link = h('a', { target: '_blank', rel: 'noopener' }, img);
+      cartao.append(h('div', { style: 'border-top:1px solid var(--linha);margin-top:10px;padding-top:10px' },
+        h('b', {}, `Suprimento ${i + 1}: ${brl(reaisParaCent(sp.valor))}`),
+        sp.foto ? link : h('div', { class: 'aviso' }, 'Sem foto.')));
+      if (sp.foto) sb.storage.from('suprimentos').createSignedUrl(sp.foto, 3600).then(({ data }) => { if (data?.signedUrl) { img.src = data.signedUrl; link.href = data.signedUrl; } });
+    });
+  }
+  if ((r.tipo || 'fechamento') === 'fechamento') {
+    const cartaoConf = h('section', { class: 'cartao' }, h('h2', {}, 'Conferência com a abertura'), h('div', {}, 'Conferindo…'));
+    area.append(cartaoConf);
+    buscarAbertura(r.data_caixa, r.turno).then(ab => {
+      cartaoConf.lastChild.replaceWith(ab ? quadroConferencia(reaisParaCent(ab.total_geral), reaisParaCent(r.valor_suprimento), reaisParaCent(r.total_geral))
+        : h('div', { class: 'aviso' }, 'Não achei a abertura deste dia e turno.'));
+    }).catch(() => cartaoConf.lastChild.replaceWith(h('div', { class: 'aviso' }, 'Sem internet para conferir.')));
   }
   if (r.observacao) area.append(h('section', { class: 'cartao' }, h('h2', {}, 'Observação'), h('div', { style: 'white-space:pre-wrap' }, r.observacao)));
 
@@ -528,6 +576,32 @@ async function telaDetalhe(r) {
   }
 }
 
+// ---------- conferência: fechamento tem que bater com abertura (+ suprimento) ----------
+async function buscarAbertura(data, turno) {
+  let q = sb.from('fechamentos').select('*').eq('data_caixa', data).eq('tipo', 'abertura').order('criado_em', { ascending: false }).limit(1);
+  q = turno ? q.eq('turno', turno) : q.is('turno', null);
+  const { data: rows, error } = await q;
+  if (error) throw error;
+  return rows?.[0] || null;
+}
+// valores em centavos
+function conferir(aberturaCent, suprimentoCent, contadoCent) {
+  const esperado = aberturaCent + suprimentoCent;
+  const dif = contadoCent - esperado;
+  return { esperado, dif, ok: dif === 0,
+    texto: dif === 0 ? 'CONFERE ✔' : (dif > 0 ? `SOBRA de ${brl(dif)}` : `FALTA de ${brl(-dif)}`) };
+}
+function quadroConferencia(abCent, supCent, contCent) {
+  const c = conferir(abCent, supCent, contCent);
+  return h('div', { class: c.ok ? 'confere ok' : 'confere ruim' },
+    h('table', { class: 'tabela' },
+      h('tr', {}, h('td', {}, 'Abertura'), h('td'), h('td', {}, brl(abCent))),
+      supCent ? h('tr', {}, h('td', {}, '+ Suprimento'), h('td'), h('td', {}, brl(supCent))) : null,
+      h('tr', {}, h('td', {}, '= Esperado'), h('td'), h('td', {}, brl(c.esperado))),
+      h('tr', {}, h('td', {}, 'Contado no fechamento'), h('td'), h('td', {}, brl(contCent)))),
+    h('div', { class: 'resultado' }, c.texto));
+}
+
 // ---------- cupom para impressora térmica 80 mm (ex.: Bematech MP-4200) ----------
 async function imprimirTurno(r, btn) {
   btn.disabled = true; const txtBtn = btn.textContent; btn.textContent = 'Preparando cupom…';
@@ -547,7 +621,7 @@ async function imprimirTurno(r, btn) {
     const tabela = (titulo, lista) => h('table', {},
       h('tr', { class: 'cab' }, h('td', {}, titulo), h('td', { class: 'n' }, 'Entr.'), h('td', { class: 'n' }, 'Saída')),
       lista.map(([c, , , curto]) => linha(curto, v(ab, c), v(fe, c))));
-    const dif = (ab && fe) ? reaisParaCent(fe.total_geral) - reaisParaCent(ab.total_geral) : null;
+    const conf = (ab && fe) ? conferir(reaisParaCent(ab.total_geral), reaisParaCent(fe.valor_suprimento), reaisParaCent(fe.total_geral)) : null;
     const quem = (x, rot) => x ? h('div', {}, `${rot}: ${nomeDe(x.criado_por)} ${dataHoraBR(x.criado_em)}`) : h('div', {}, `${rot}: não registrada`);
 
     const cupom = h('div', { id: 'cupom' },
@@ -562,7 +636,9 @@ async function imprimirTurno(r, btn) {
         linha('Notas', din(ab, 'total_notas'), din(fe, 'total_notas')),
         h('tr', { class: 'tot' }, h('td', {}, 'TOTAL'), h('td', { class: 'n' }, din(ab, 'total_geral')), h('td', { class: 'n' }, din(fe, 'total_geral'))),
         linha('Suprimento', ab?.tem_suprimento ? brl(reaisParaCent(ab.valor_suprimento)) : '-', fe?.tem_suprimento ? brl(reaisParaCent(fe.valor_suprimento)) : '-')),
-      dif != null ? h('div', { class: 'tot' }, 'Diferença (saída - entrada): ', brl(dif)) : null,
+      conf ? [h('hr'), h('div', {}, `Esperado (abertura${fe.tem_suprimento ? ' + suprimento' : ''}): ${brl(conf.esperado)}`),
+        h('div', {}, `Contado no fechamento: ${brl(reaisParaCent(fe.total_geral))}`),
+        h('div', { class: 'c tot', style: 'font-size:14px;margin-top:2mm' }, conf.texto)] : null,
       [ab, fe].filter(x => x?.observacao).map(x => h('div', {}, h('hr'), h('b', {}, (x === ab ? 'Obs. entrada: ' : 'Obs. saída: ')), x.observacao)),
       (ads || []).length ? [h('hr'), h('b', {}, 'Observações acrescentadas:'),
         ads.map(a => h('div', {}, `${nomeDe(a.criado_por)} ${dataHoraBR(a.criado_em)}: ${a.texto}`))] : null,

@@ -1,6 +1,6 @@
 // Service worker do Controle de Caixa.
 // IMPORTANTE: a cada versão nova publicada, mude o número abaixo (igual ao config.js).
-const VERSAO = '1.1.0';
+const VERSAO = '1.2.0';
 const CACHE = 'caixa-' + VERSAO;
 const ARQUIVOS = ['./', 'index.html', 'app.js', 'config.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
