@@ -153,7 +153,7 @@ function telaLogin(msgErro) {
     erro, btn
   );
   raiz.replaceChildren(h('div', { class: 'login' },
-    h('img', { class: 'logo', src: 'icons/icon-192.png', alt: '' }),
+    h('img', { class: 'logo', src: 'icon-192.png', alt: '' }),
     h('h1', {}, C.NOME_LOJA), form,
     h('p', { style: 'text-align:center;color:var(--suave);font-size:12px;margin-top:24px' }, 'Versão ' + C.VERSAO)
   ));
