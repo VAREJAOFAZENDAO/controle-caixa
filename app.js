@@ -187,8 +187,8 @@ async function entrou(user) {
 // ---------- casca ----------
 let principal, barraTotais;
 function desenhar() {
-  const abas = [['novo', S.editando ? 'Alterando' : 'Novo caixa'], ['lista', 'Caixas salvos']];
-  if (ehDona()) abas.push(['hist', 'Alterações']);
+  const abas = [['novo', S.editando ? 'Alterando' : 'Novo caixa'], ['lista', ehDona() ? 'Caixas salvos' : 'Meu caixa de hoje']];
+  if (ehDona()) abas.push(['avisos', 'Avisos'], ['hist', 'Alterações']);
   principal = h('main');
   barraTotais = h('div', { class: 'totais oculto' });
   raiz.replaceChildren(
@@ -198,12 +198,16 @@ function desenhar() {
       h('button', { onclick: sair }, 'Sair')),
     principal, barraTotais
   );
+  const faixa = h('div');
+  principal.append(faixa);
+  carregarFaixa(faixa);
   principal.append(h('div', { class: 'abas', role: 'tablist' },
     abas.map(([id, txt]) => h('button', { role: 'tab', 'aria-selected': String(S.aba === id), onclick: () => trocarAba(id) }, txt))));
   const area = h('div');
   principal.append(area);
   if (S.aba === 'novo') telaForm(area);
   else if (S.aba === 'lista') telaLista(area);
+  else if (S.aba === 'avisos') telaAvisos(area);
   else telaHistorico(area);
 }
 async function trocarAba(id) {
@@ -387,7 +391,7 @@ async function salvar(btn) {
   let quadro = null;
   if (f.tipo === 'fechamento') {
     try {
-      const ab = await buscarAbertura(f.data_caixa, f.turno || null);
+      const ab = await buscarAbertura(f.data_caixa, f.turno || null, S.editando ? S.editando.criado_por : S.eu.id);
       quadro = ab ? h('div', {}, h('b', {}, 'Conferência com a abertura'), quadroConferencia(reaisParaCent(ab.total_geral), vs, cm + cn))
                   : h('div', { class: 'aviso' }, 'Não achei a abertura deste dia e turno, então não deu para conferir.');
     } catch { quadro = h('div', { class: 'aviso' }, 'Sem internet para conferir com a abertura.'); }
@@ -436,6 +440,7 @@ async function salvar(btn) {
       : sb.from('fechamentos').insert(dados).select('id').single();
     const { error } = await q;
     if (error) throw error;
+    if (!S.editando && !ehDona()) enviarPush({ tipo: 'novo_caixa' });
     toast(S.editando ? 'Alteração salva!' : 'Caixa salvo!');
     S.editando = null; S.form = formVazio(); S.aba = 'lista'; desenhar(); window.scrollTo(0, 0);
   } catch (e) {
@@ -451,38 +456,65 @@ async function telaLista(area) {
   const ate = h('input', { type: 'date', id: 'ate', value: S.filtro.ate });
   const lista = h('div', {}, h('div', { class: 'carregando' }, 'Carregando…'));
   const carregar = async () => {
-    S.filtro = { de: de.value || diasAtras(30), ate: ate.value || hojeLocal() };
+    S.filtro = ehDona() ? { de: de.value || diasAtras(30), ate: ate.value || hojeLocal() } : { de: hojeLocal(), ate: hojeLocal() };
     lista.replaceChildren(h('div', { class: 'carregando' }, 'Carregando…'));
     const { data, error } = await sb.from('fechamentos').select('*')
       .gte('data_caixa', S.filtro.de).lte('data_caixa', S.filtro.ate)
       .order('data_caixa', { ascending: false }).order('criado_em', { ascending: false }).limit(500);
     if (error) { lista.replaceChildren(h('div', { class: 'erro' }, traduzErro(error))); return; }
-    if (!data.length) { lista.replaceChildren(h('div', { class: 'vazio' }, 'Nenhum caixa salvo neste período.')); return; }
-    const total = data.reduce((s, r) => s + reaisParaCent(r.total_geral), 0);
-    const frag = [h('div', { class: 'resumo' }, h('span', {}, `${data.length} caixa(s)`), h('span', {}, 'Soma: ', h('b', {}, brl(total))))];
-    let diaAtual = null;
+    if (!data.length) { lista.replaceChildren(h('div', { class: 'vazio' }, ehDona() ? 'Nenhum caixa salvo neste período.' : 'Você ainda não salvou nenhuma contagem hoje.')); return; }
+    // Junta abertura e fechamento da mesma pessoa, no mesmo dia e turno, num cartão só.
+    // O dinheiro do caixa é o do fechamento (ou o da abertura, se ainda não fechou): não soma os dois.
+    const grupos = new Map();
     for (const r of data) {
-      if (r.data_caixa !== diaAtual) {
-        diaAtual = r.data_caixa;
-        const somaDia = data.filter(x => x.data_caixa === diaAtual).reduce((s, x) => s + reaisParaCent(x.total_geral), 0);
-        frag.push(h('div', { class: 'dia' }, diaSemana(diaAtual), ' — ', brl(somaDia)));
+      const k = `${r.data_caixa}|${r.criado_por}|${r.turno || ''}`;
+      if (!grupos.has(k)) grupos.set(k, { data_caixa: r.data_caixa, criado_por: r.criado_por, turno: r.turno, ab: null, fe: null });
+      const g = grupos.get(k), campo = r.tipo === 'abertura' ? 'ab' : 'fe';
+      if (!g[campo] || r.criado_em > g[campo].criado_em) g[campo] = r;   // vale a contagem mais recente
+    }
+    const lista_g = [...grupos.values()];
+    const dinheiro = (g) => reaisParaCent((g.fe || g.ab).total_geral);
+    const total = lista_g.reduce((t, g) => t + dinheiro(g), 0);
+    const frag = [h('div', { class: 'resumo' }, h('span', {}, `${lista_g.length} caixa(s)`), h('span', {}, 'Total: ', h('b', {}, brl(total))))];
+    let diaAtual = null;
+    for (const g of lista_g) {
+      if (g.data_caixa !== diaAtual) {
+        diaAtual = g.data_caixa;
+        const doDia = lista_g.filter(x => x.data_caixa === diaAtual);
+        frag.push(h('div', { class: 'dia' }, diaSemana(diaAtual), ' — ', brl(doDia.reduce((t, x) => t + dinheiro(x), 0)),
+          doDia.length > 1 ? ` (${doDia.length} caixas)` : ''));
       }
-      frag.push(h('button', { class: 'item', onclick: () => telaDetalhe(r) },
+      const { ab, fe } = g;
+      let selo;
+      if (ab && fe) {
+        const c = conferir(reaisParaCent(ab.total_geral), reaisParaCent(fe.valor_suprimento), reaisParaCent(fe.total_geral));
+        selo = h('span', { class: 'selo', style: c.ok ? 'background:var(--verde-cl);color:var(--verde-esc)' : 'background:var(--erro-cl);color:var(--erro)' },
+          c.ok ? 'CONFERE' : c.texto.replace(' de ', ' '));
+      } else selo = h('span', { class: 'selo', style: 'background:#eee;color:#555' }, ab ? 'Falta fechar' : 'Sem abertura');
+      const linha = (rot, r) => h('div', { class: 'meta', style: 'display:flex;justify-content:space-between;gap:8px' },
+        h('span', {}, h('b', {}, rot), r ? ` às ${horaBR(r.criado_em)}` : ' — não registrada',
+          r?.tem_suprimento ? h('span', { class: 'selo sup' }, `Sup. ${brl(reaisParaCent(r.valor_suprimento))}`) : null,
+          r?.alterado_em ? h('span', { class: 'selo alt' }, 'Alterado') : null),
+        h('span', { style: 'font-weight:700;color:var(--texto)' }, r ? brl(reaisParaCent(r.total_geral)) : '-'));
+      const botao = (txt, acao, pri) => h('button', { class: 'btn ' + (pri ? 'pri' : 'sec'), style: 'flex:1;min-height:38px;padding:6px 8px;font-size:13px', onclick: acao }, txt);
+      frag.push(h('div', { class: 'item', style: 'cursor:default' },
         h('div', { class: 'top' },
-          h('span', { class: 'valor' }, brl(reaisParaCent(r.total_geral))),
-          h('span', {}, r.tem_suprimento ? h('span', { class: 'selo sup' }, 'Suprimento') : null,
-            r.alterado_em ? h('span', { class: 'selo alt' }, 'Alterado') : null)),
-        h('div', { class: 'meta' }, h('b', {}, r.tipo === 'abertura' ? 'Abertura' : 'Fechamento'), ' · ' + (r.turno ? r.turno + ' · ' : '') + `por ${nomeDe(r.criado_por)} às ${horaBR(r.criado_em)}`),
-        h('div', { class: 'meta' }, `Moedas ${brl(reaisParaCent(r.total_moedas))} · Notas ${brl(reaisParaCent(r.total_notas))}`)));
+          h('span', { style: 'font-weight:800' }, nomeDe(g.criado_por) + (g.turno ? ' · ' + g.turno : '')), selo),
+        linha('Abertura', ab), linha('Fechamento', fe),
+        h('div', { style: 'display:flex;gap:6px;margin-top:8px' },
+          ab ? botao('Ver abertura', () => telaDetalhe(ab)) : null,
+          fe ? botao('Ver fechamento', () => telaDetalhe(fe)) : null,
+          botao('🖨 Cupom', (e) => imprimirTurno(fe || ab, e.currentTarget), true))));
     }
     lista.replaceChildren(...frag);
   };
-  area.append(
-    h('div', { class: 'filtro' },
+  area.append(...[
+    !ehDona() ? h('div', { style: 'font-size:13px;color:var(--suave);margin:0 4px 8px' }, 'Aqui aparecem só as contagens que você salvou hoje.') : null,
+    !ehDona() ? null : h('div', { class: 'filtro' },
       h('div', {}, h('label', { class: 'campo', for: 'de' }, 'De'), de),
       h('div', {}, h('label', { class: 'campo', for: 'ate' }, 'Até'), ate),
       h('button', { class: 'btn sec', onclick: carregar }, 'Buscar')),
-    lista);
+    lista].filter(Boolean));
   carregar();
 }
 
@@ -532,7 +564,7 @@ async function telaDetalhe(r) {
   if ((r.tipo || 'fechamento') === 'fechamento') {
     const cartaoConf = h('section', { class: 'cartao' }, h('h2', {}, 'Conferência com a abertura'), h('div', {}, 'Conferindo…'));
     area.append(cartaoConf);
-    buscarAbertura(r.data_caixa, r.turno).then(ab => {
+    buscarAbertura(r.data_caixa, r.turno, r.criado_por).then(ab => {
       cartaoConf.lastChild.replaceWith(ab ? quadroConferencia(reaisParaCent(ab.total_geral), reaisParaCent(r.valor_suprimento), reaisParaCent(r.total_geral))
         : h('div', { class: 'aviso' }, 'Não achei a abertura deste dia e turno.'));
     }).catch(() => cartaoConf.lastChild.replaceWith(h('div', { class: 'aviso' }, 'Sem internet para conferir.')));
@@ -576,9 +608,148 @@ async function telaDetalhe(r) {
   }
 }
 
+// ---------- avisos no topo: recados da dona, caixa não contado, caixas novos ----------
+const agoraHHMM = () => new Date().toTimeString().slice(0, 5);
+async function carregarFaixa(faixa) {
+  try {
+    const hoje = hojeLocal();
+    const [cfg, recados, deHoje] = await Promise.all([
+      sb.from('config').select('*').eq('id', 1).maybeSingle(),
+      sb.from('avisos').select('*').eq('ativo', true).order('criado_em', { ascending: false }).limit(5),
+      sb.from('fechamentos').select('tipo,criado_por,criado_em').eq('data_caixa', hoje),
+    ]);
+    const itens = [];
+    for (const a of recados.data || []) {
+      itens.push(h('div', { class: 'aviso', style: 'border-left:4px solid var(--amarelo)' },
+        h('b', {}, '📢 Recado da dona: '), a.texto,
+        h('div', { style: 'font-size:12px;color:var(--suave)' }, dataHoraBR(a.criado_em))));
+    }
+    const c = cfg.data || { hora_abertura: '09:00', hora_fechamento: '18:00' };
+    const tipos = new Set((deHoje.data || []).map(x => x.tipo || 'fechamento'));
+    const agora = agoraHHMM();
+    if (agora >= c.hora_abertura && !tipos.has('abertura'))
+      itens.push(h('div', { class: 'erro' }, h('b', {}, '⚠ Caixa não contado: '), `a ABERTURA de hoje ainda não foi registrada (horário: ${c.hora_abertura}). Favor contar o caixa.`));
+    if (agora >= c.hora_fechamento && !tipos.has('fechamento'))
+      itens.push(h('div', { class: 'erro' }, h('b', {}, '⚠ Caixa não contado: '), `o FECHAMENTO de hoje ainda não foi registrado (horário: ${c.hora_fechamento}). Favor contar o caixa.`));
+    if (ehDona()) {
+      let visto = null; try { visto = localStorage.getItem('caixaVistoEm'); } catch {}
+      let q = sb.from('fechamentos').select('tipo,turno,data_caixa,criado_por,criado_em,total_geral').neq('criado_por', S.eu.id).order('criado_em', { ascending: false }).limit(10);
+      if (visto) q = q.gt('criado_em', visto);
+      const { data: novos } = await q;
+      if (novos?.length) {
+        itens.push(h('div', { class: 'aviso', style: 'background:var(--verde-cl);border-color:#bcdcc8' },
+          h('b', {}, `📥 ${novos.length} contagem(ns) nova(s):`),
+          novos.map(n => h('div', { style: 'font-size:14px' },
+            `${nomeDe(n.criado_por)} · ${n.tipo === 'abertura' ? 'Abertura' : 'Fechamento'} ${dataBR(n.data_caixa)}${n.turno ? ' ' + n.turno : ''} · ${horaBR(n.criado_em)} · ${brl(reaisParaCent(n.total_geral))}`)),
+          h('button', { class: 'btn sec', style: 'margin-top:6px;min-height:36px', onclick: (e) => {
+            try { localStorage.setItem('caixaVistoEm', novos[0].criado_em); } catch {}
+            e.currentTarget.parentElement.remove();
+          } }, 'Ok, já vi')));
+      } else if (!visto) { try { localStorage.setItem('caixaVistoEm', new Date().toISOString()); } catch {} }
+    }
+    const botaoPush = await botaoNotificacoes();
+    faixa.replaceChildren(...itens, botaoPush || '');
+  } catch { /* sem internet: sem avisos */ }
+}
+
+// ---------- notificações no celular (Web Push) ----------
+const URL_LEMBRETES = C.SUPABASE_URL + '/functions/v1/lembretes';
+function b64urlParaBytes(b64) {
+  const pad = '='.repeat((4 - b64.length % 4) % 4);
+  const bin = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(bin, ch => ch.charCodeAt(0));
+}
+async function botaoNotificacoes() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    const ios = /iPhone|iPad/.test(navigator.userAgent);
+    return ios ? h('div', { style: 'font-size:12px;color:var(--suave);margin:4px 0 8px' },
+      '🔔 Para receber notificações no iPhone, instale o app (Safari > Compartilhar > Adicionar à Tela de Início) e abra pelo ícone.') : null;
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const ja = await reg.pushManager.getSubscription();
+  if (ja && Notification.permission === 'granted') return null;
+  if (Notification.permission === 'denied')
+    return h('div', { style: 'font-size:12px;color:var(--suave);margin:4px 0 8px' }, '🔔 Notificações bloqueadas neste aparelho. Libere nas configurações do navegador para receber lembretes.');
+  return h('button', { class: 'btn sec', style: 'width:100%;margin:4px 0 10px', onclick: (e) => ativarNotificacoes(e.currentTarget) },
+    '🔔 Ativar notificações neste aparelho');
+}
+async function ativarNotificacoes(btn) {
+  btn.disabled = true; btn.textContent = 'Ativando…';
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') throw new Error('Permissão negada');
+    const r = await fetch(URL_LEMBRETES + '?publica=1', { headers: { apikey: C.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + C.SUPABASE_ANON_KEY } });
+    const { publica } = await r.json();
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlParaBytes(publica) });
+    const j = sub.toJSON();
+    const { error } = await sb.from('push_inscricoes').upsert({ endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth });
+    if (error) throw error;
+    btn.replaceWith(h('div', { class: 'aviso', style: 'background:var(--verde-cl)' }, '🔔 Notificações ativadas neste aparelho.'));
+  } catch (e) {
+    toast('Não deu para ativar: ' + (e.message || e), 4500);
+    btn.disabled = false; btn.textContent = '🔔 Ativar notificações neste aparelho';
+  }
+}
+async function enviarPush(corpo) {
+  const { data } = await sb.auth.getSession();
+  const tk = data.session?.access_token; if (!tk) return;
+  try {
+    await fetch(URL_LEMBRETES, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: C.SUPABASE_ANON_KEY, Authorization: 'Bearer ' + tk }, body: JSON.stringify(corpo) });
+  } catch { /* o recado continua no app mesmo sem notificação */ }
+}
+
+// ---------- tela Avisos (só dona) ----------
+async function telaAvisos(area) {
+  barraTotais.classList.add('oculto');
+  const txt = h('textarea', { 'aria-label': 'Recado para as funcionárias', placeholder: 'Ex.: Caixa da manhã não foi contado, favor contar o caixa.' });
+  const lista = h('div', {}, 'Carregando…');
+  const carregar = async () => {
+    const { data, error } = await sb.from('avisos').select('*').eq('ativo', true).order('criado_em', { ascending: false });
+    if (error) { lista.replaceChildren(h('div', { class: 'erro' }, traduzErro(error))); return; }
+    lista.replaceChildren(...(data.length ? data.map(a => h('div', { class: 'adendo', style: 'display:flex;gap:8px;align-items:center' },
+      h('div', { style: 'flex:1' }, h('small', {}, dataHoraBR(a.criado_em)), a.texto),
+      h('button', { class: 'btn perigo', style: 'min-height:36px;padding:6px 10px', onclick: async () => {
+        const { error } = await sb.from('avisos').update({ ativo: false }).eq('id', a.id);
+        if (error) toast(traduzErro(error)); else { toast('Recado tirado.'); carregar(); }
+      } }, 'Tirar'))) : [h('div', { style: 'color:var(--suave);font-size:14px' }, 'Nenhum recado no ar.')]));
+  };
+  const rapidos = ['Caixa não foi contado. Favor contar o caixa.', 'Favor contar a abertura do caixa.', 'Favor contar o fechamento do caixa.', 'Favor tirar a foto do suprimento assinado.'];
+  const btnEnviar = h('button', { class: 'btn pri', style: 'margin-top:8px', onclick: async () => {
+    const t = txt.value.trim(); if (!t) { toast('Escreva o recado.'); return; }
+    btnEnviar.disabled = true;
+    const { error } = await sb.from('avisos').insert({ texto: t });
+    btnEnviar.disabled = false;
+    if (error) { toast(traduzErro(error)); return; }
+    enviarPush({ tipo: 'recado', texto: t });
+    txt.value = ''; toast('Recado enviado!'); carregar();
+  } }, 'Enviar recado');
+
+  const { data: cfg } = await sb.from('config').select('*').eq('id', 1).maybeSingle();
+  const hA = h('input', { type: 'time', id: 'hA', value: cfg?.hora_abertura || '09:00' });
+  const hF = h('input', { type: 'time', id: 'hF', value: cfg?.hora_fechamento || '18:00' });
+  area.append(
+    h('section', { class: 'cartao' }, h('h2', {}, 'Mandar recado para as funcionárias'),
+      h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px' },
+        rapidos.map(r => h('button', { type: 'button', class: 'btn sec', style: 'min-height:36px;padding:6px 10px;font-size:13px', onclick: () => { txt.value = r; txt.focus(); } }, r))),
+      txt, btnEnviar,
+      h('div', { style: 'font-size:12px;color:var(--suave);margin-top:6px' }, 'O recado aparece no topo do app delas e, se tiverem ativado, chega como notificação no celular.')),
+    h('section', { class: 'cartao' }, h('h2', {}, 'Recados no ar'), lista),
+    h('section', { class: 'cartao' }, h('h2', {}, 'Lembrete automático: caixa não contado'),
+      h('p', { style: 'font-size:14px;margin-top:0' }, 'Se até estes horários a contagem do dia não for salva, o app mostra o aviso e manda notificação para as funcionárias e para você.'),
+      h('div', { class: 'linha2' },
+        h('div', {}, h('label', { class: 'campo', for: 'hA' }, 'Abertura até'), hA),
+        h('div', {}, h('label', { class: 'campo', for: 'hF' }, 'Fechamento até'), hF)),
+      h('button', { class: 'btn sec', style: 'margin-top:8px;width:100%', onclick: async () => {
+        const { error } = await sb.from('config').update({ hora_abertura: hA.value, hora_fechamento: hF.value, atualizado_em: new Date().toISOString() }).eq('id', 1);
+        toast(error ? traduzErro(error) : 'Horários salvos.');
+      } }, 'Salvar horários')));
+  carregar();
+}
+
 // ---------- conferência: fechamento tem que bater com abertura (+ suprimento) ----------
-async function buscarAbertura(data, turno) {
-  let q = sb.from('fechamentos').select('*').eq('data_caixa', data).eq('tipo', 'abertura').order('criado_em', { ascending: false }).limit(1);
+async function buscarAbertura(data, turno, pessoa) {
+  let q = sb.from('fechamentos').select('*').eq('data_caixa', data).eq('tipo', 'abertura').eq('criado_por', pessoa).order('criado_em', { ascending: false }).limit(1);
   q = turno ? q.eq('turno', turno) : q.is('turno', null);
   const { data: rows, error } = await q;
   if (error) throw error;
@@ -606,7 +777,7 @@ function quadroConferencia(abCent, supCent, contCent) {
 async function imprimirTurno(r, btn) {
   btn.disabled = true; const txtBtn = btn.textContent; btn.textContent = 'Preparando cupom…';
   try {
-    let q = sb.from('fechamentos').select('*').eq('data_caixa', r.data_caixa).order('criado_em');
+    let q = sb.from('fechamentos').select('*').eq('data_caixa', r.data_caixa).eq('criado_por', r.criado_por).order('criado_em');
     q = r.turno ? q.eq('turno', r.turno) : q.is('turno', null);
     const { data, error } = await q;
     if (error) throw error;
